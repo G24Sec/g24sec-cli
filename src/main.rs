@@ -587,14 +587,61 @@ async fn cmd_submit(api: &str, id: u64, flag: String) -> Result<()> {
 async fn cmd_hint(api: &str, id: u64) -> Result<()> {
     let token = read_token()?;
     let (c, base, _) = authed(api).await?;
-    let v: serde_json::Value = c
-        .post(format!("{base}/api/ctf/hints/{id}"))
-        .bearer_auth(token)
+    // List hints first.
+    let list: serde_json::Value = c
+        .get(format!("{base}/api/ctf-challenges/{id}/hints"))
+        .bearer_auth(&token)
         .send()
         .await?
         .json()
         .await?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
+    if !list["success"].as_bool().unwrap_or(false) {
+        bail!("{}", list["message"].as_str().unwrap_or("could not load hints"));
+    }
+    let hints = list["hints"].as_array().cloned().unwrap_or_default();
+    if hints.is_empty() {
+        println!("no hints for this challenge");
+        return Ok(());
+    }
+    // Find first locked hint.
+    let mut locked: Option<&serde_json::Value> = None;
+    for h in &hints {
+        if !h["unlocked"].as_bool().unwrap_or(false) {
+            locked = Some(h);
+            break;
+        }
+    }
+    if let Some(h) = locked {
+        let hid = h["id"].as_u64().context("hint id missing")?;
+        let cost = h["cost"].as_u64().unwrap_or(0);
+        if cost > 0 {
+            println!("unlocking hint (costs {} points)...", cost);
+        } else {
+            println!("unlocking hint...");
+        }
+        let v: serde_json::Value = c
+            .post(format!("{base}/api/ctf-challenges/{id}/hints/{hid}/unlock"))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .json()
+            .await?;
+        if !v["success"].as_bool().unwrap_or(false) {
+            bail!("{}", v["message"].as_str().unwrap_or("unlock failed"));
+        }
+        let hv = &v["hint"];
+        println!("--- {} ---", hv["title"].as_str().unwrap_or("Hint"));
+        println!("{}", hv["content"].as_str().unwrap_or(""));
+        return Ok(());
+    }
+    // All unlocked: print them.
+    println!("all hints unlocked:");
+    for (i, h) in hints.iter().enumerate() {
+        println!("\n[{}] {} (cost {})", i + 1, h["title"].as_str().unwrap_or("Hint"), h["cost"].as_u64().unwrap_or(0));
+        if let Some(content) = h["content"].as_str() {
+            println!("{}", content);
+        }
+    }
     Ok(())
 }
 
