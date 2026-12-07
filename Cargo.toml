@@ -1,8 +1,8 @@
 [package]
 name = "g24"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
-description = "G24SEC command-line: play, submit, leaderboard, and author challenges"
+description = "G24SEC command-line: play, submit, leaderboard, and run events and challenges as an organiser"
 license = "MIT"
 repository = "https://github.com/G24Sec/g24sec-cli"
 
@@ -19,3 +19,5 @@ hex = "0.4"
 rustyline = "18.0.1"
 owo-colors = "4.4.0"
 dialoguer = "0.12.0"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+regex = "1"

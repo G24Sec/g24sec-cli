@@ -1,0 +1,24 @@
+# Event manifest. `g24 validate examples/spring-ctf` checks it offline,
+# `g24 push examples/spring-ctf --dry-run` shows what would be sent.
+title = "Spring CTF"
+slug = "spring-ctf"                 # optional; derived from the title otherwise
+description = "Two days of web, crypto and boot-to-root challenges."
+short_description = "Spring CTF 2027"
+visibility = "public"               # public | unlisted | private
+format = "jeopardy"
+event_start = "2027-03-06T09:00:00+03:00"   # RFC 3339
+event_end = "2027-03-07T21:00:00+03:00"
+registration_start = "2027-02-01T00:00:00+03:00"
+registration_end = "2027-03-06T08:00:00+03:00"
+freeze_at = "2027-03-07T19:00:00+03:00"
+timezone = "Africa/Nairobi"
+max_team_size = 4
+allow_solo = true
+require_approval = false
+dynamic_scoring = true              # lets scoring = "dynamic" challenges decay
+anti_cheat = true
+anti_cheat_off = []                 # modules to switch off: sharing collusion guessing automation headers hill canary
+flag_format = "G24{...}"
+
+# Challenge manifests, relative to this file (a directory loads its g24.toml).
+challenges = ["challenges/cold-kitchen", "challenges/xor-vault"]
