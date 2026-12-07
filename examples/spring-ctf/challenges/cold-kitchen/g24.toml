@@ -1,0 +1,27 @@
+title = "Cold Kitchen"
+category = "Boot to Root"
+difficulty = "hard"
+points = 500
+description = """
+A kitchen unit boots to a first process that has never been told what it is cooking.
+"""
+flags = ["G24{cold_start_is_a_state_of_mind}"]
+files = ["initramfs.cpio.gz"]
+
+# Dynamic scoring (the event needs dynamic_scoring = true)
+scoring = "dynamic"
+initial_points = 500
+min_points = 100
+decay_limit = 30
+decay_function = "exponential"      # exponential | linear | logarithmic
+
+# Costed hints: players pay `cost` points to unlock each one
+hints = [
+  { title = "Where to start", content = "Unpack it and read the first thing it runs.", cost = 25 },
+  { title = "Bigger nudge", content = "The init script reads a file from /etc.", cost = 75 },
+]
+
+tags = ["linux", "boot"]
+max_attempts = 0                    # 0 = unlimited
+visible = false                     # created hidden; g24 publish <id> when ready
+release_time = "2027-03-06T09:00:00+03:00"

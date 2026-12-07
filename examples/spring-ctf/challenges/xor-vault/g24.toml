@@ -1,0 +1,12 @@
+title = "XOR Vault"
+category = "Cryptography"
+difficulty = "easy"
+points = 100
+description = "The vault key is one byte. The message is not."
+# Plain strings are static flags. Tables add a regex, case rules or per-flag points.
+flags = [
+  "G24{single_byte_keys_are_not_keys}",
+  { regex = 'G24\{single_byte_[a-z_]+\}', points = 0 },
+]
+# Plain-string hints are free and shown in order.
+hints = ["XOR the first bytes with a known plaintext prefix."]
