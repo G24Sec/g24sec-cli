@@ -29,6 +29,18 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum UploadsCmd {
+    /// Show uploads that a later attempt would resume
+    List,
+    /// Cancel one upload by file name, or every one with --all
+    Cancel {
+        name: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     // ── everyone ──
     /// Sign in via browser approval
@@ -208,6 +220,11 @@ enum Cmd {
     FilesAdd { id: u64, paths: Vec<PathBuf> },
     /// Remove an attachment by file id
     FilesRemove { id: u64, file_id: u64 },
+    /// Interrupted uploads: list them, or cancel so the next attempt starts fresh
+    Uploads {
+        #[command(subcommand)]
+        action: UploadsCmd,
+    },
     /// Verify artifacts: health + sha256 vs local files
     Verify {
         id: String,
@@ -396,6 +413,10 @@ async fn dispatch(cmd: Cmd, api: &Api) -> Result<()> {
         Cmd::Delete { id, confirm } => o::delete(api, id, confirm).await?,
         Cmd::FilesAdd { id, paths } => o::files_add(api, id, paths).await?,
         Cmd::FilesRemove { id, file_id } => o::files_remove(api, id, file_id).await?,
+        Cmd::Uploads { action } => match action {
+            UploadsCmd::List => Api::uploads_list()?,
+            UploadsCmd::Cancel { name, all } => api.uploads_cancel(name, all).await?,
+        },
         Cmd::Verify { id, manifest } => {
             let rid = play::resolve_name(api, Some(id), "challenge").await?;
             o::verify(api, rid, manifest).await?

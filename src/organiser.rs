@@ -489,8 +489,9 @@ pub async fn files_add(api: &Api, id: u64, paths: Vec<PathBuf>) -> Result<()> {
         let bytes = fs::read(p).with_context(|| format!("read {}", p.display()))?;
         if bytes.len() as u64 > manifest::MAX_FILE_BYTES {
             bail!(
-                "{} is over 50 MB: host it elsewhere and link it",
-                p.display()
+                "{} is over {} MB: host it elsewhere and link it",
+                p.display(),
+                manifest::MAX_FILE_BYTES / (1024 * 1024)
             );
         }
         files.push((

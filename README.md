@@ -130,7 +130,7 @@ flags = [
 # Hints: plain strings (free, shown in order) OR tables with a cost. Not both.
 hints = [{ title = "Start", content = "Unpack it.", cost = 25 }]
 
-files = ["initramfs.cpio.gz"]     # relative to the manifest, max 10, 50 MB each
+files = ["initramfs.cpio.gz"]     # relative to the manifest, max 10, 200 MB each
 external = "https://kitchen.example.com"   # hosted challenge URL
 connection_info = "nc kitchen.example.com 31337"
 
@@ -180,7 +180,7 @@ challenges = ["challenges/cold-kitchen", "challenges/xor-vault"]
 
 Run `g24 validate <file-or-folder>` to check either kind offline. Errors
 mirror the server's rules (title length, points range, difficulty list,
-regex safety, dates, event end after start, files present and under 50 MB,
+regex safety, dates, event end after start, files present and under 200 MB,
 no HTML artifacts). Things the server would silently adjust are reported as
 warnings.
 
@@ -208,6 +208,8 @@ g24 delete 38 --confirm
 
 g24 files-add 38 ./vuln.zip                  # >3 MB files upload in chunks automatically
 g24 files-remove 38 912
+g24 uploads list                            # interrupted uploads, with parts already stored
+g24 uploads cancel --all                    # discard them so the next attempt starts fresh
 g24 verify 38 --manifest g24.toml            # reachability + sha256 against local files
 g24 flags 38                                 # list flags (static ones are hashed)
 g24 flag-add 38 --flag 'G24{new}' --ignore-case
@@ -240,7 +242,11 @@ pays for one.
 - You need the right access: events you own or are staff on, organisation
   managers, or an admin. The server answers 403 otherwise.
 - Paid events are Enterprise-only on the server.
-- Artifacts above 50 MB are refused; host them elsewhere and link them.
+- Artifacts above 200 MB are refused; host them elsewhere and link them.
+- Large uploads resume. Parts the server already stores are skipped on the
+  next run, and the CLI keeps that state in `~/.config/g24/uploads`.
+  `g24 uploads cancel --all` discards it, and the server session, so the
+  next attempt starts from zero.
 - HTML artifacts are rejected by the server (checked locally first).
 - `G24_TOKEN` can supply a token for CI instead of `g24 login`; `G24_API`
   or `--api` points the client at another API (a staging server).

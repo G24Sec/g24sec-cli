@@ -50,7 +50,7 @@ pub const ANTI_CHEAT_MODULES: &[&str] = &[
 ];
 
 pub const MAX_FILES: usize = 10;
-pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024;
 pub const MAX_FLAG_LEN: usize = 500;
 pub const MAX_TAGS: usize = 12;
 
@@ -501,8 +501,9 @@ pub fn check_files(m: &Manifest, dir: &Path) -> Vec<Issue> {
                 }
                 if md.len() > MAX_FILE_BYTES {
                     v.push(Issue::err(format!(
-                        "{} is over 50 MB: host it elsewhere and put the link in `external` or the description",
-                        p.display()
+                        "{} is over {} MB: host it elsewhere and put the link in `external` or the description",
+                        p.display(),
+                        MAX_FILE_BYTES / (1024 * 1024)
                     )));
                 }
                 let lower = f.to_lowercase();

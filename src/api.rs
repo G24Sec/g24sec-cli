@@ -9,9 +9,15 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::out;
 use crate::requests::chunk_ranges;
 
 pub const DEFAULT_API: &str = "https://api-3.g24sec.com";
+
+/// The largest part sent in one request. At the measured ~55 KB/s one
+/// megabyte takes nineteen seconds, so two megabytes stays inside the
+/// platform's sixty-second timeout with margin.
+const MAX_PART_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn config_dir() -> Result<PathBuf> {
     let home = std::env::var("HOME").context("HOME not set")?;
@@ -170,36 +176,219 @@ impl Api {
     }
 
     /// Stage one artifact through the chunked endpoints and return its upload id.
+    ///
+    /// A cut upload resumes on the next attempt: the session id and the part
+    /// indexes already stored are kept in ~/.config/g24/uploads, keyed by the
+    /// file digest and size. Storing a part is idempotent on the server, so a
+    /// repeated index replaces nothing. `g24 uploads cancel` discards the state
+    /// and the server session, so the next attempt starts fresh.
     pub async fn stage_upload(&self, name: &str, bytes: &[u8]) -> Result<String> {
         let sha = hex::encode(Sha256::digest(bytes));
-        let open = self
-            .call(
-                self.post("/api/ctf-challenges/files/uploads")
-                    .json(&serde_json::json!({
-                        "name": name, "sizeBytes": bytes.len(), "sha256": sha,
-                    })),
-            )
-            .await
-            .with_context(|| format!("open upload for {name}"))?;
-        let id = open["uploadId"]
-            .as_str()
-            .context("server returned no uploadId")?
-            .to_string();
-        let chunk = open["chunkSize"].as_u64().unwrap_or(3 * 1024 * 1024) as usize;
-        for (i, (a, b)) in chunk_ranges(bytes.len(), chunk).into_iter().enumerate() {
-            self.call(
-                self.put(&format!("/api/ctf-challenges/files/uploads/{id}"))
-                    .query(&[("index", i.to_string())])
-                    .body(bytes[a..b].to_vec()),
-            )
-            .await
-            .with_context(|| format!("upload chunk {i} of {name}"))?;
+        // A state written by a build with larger parts cannot be resumed: the
+        // part boundaries would no longer line up with the stored chunks.
+        let resume = load_upload_state(&sha, bytes.len() as u64)
+            .filter(|s| s.name == name && s.chunk_size <= MAX_PART_BYTES);
+        let resumed = resume.is_some();
+        match self.run_upload(name, bytes, &sha, resume).await {
+            Ok(id) => Ok(id),
+            // Sessions are dropped after an hour pending or a day old, so a 404
+            // means the saved state is stale rather than that the file is
+            // unacceptable. Start over once.
+            Err(e) if resumed && e.to_string().contains("HTTP 404") => {
+                out::warn("the saved upload expired; starting over");
+                self.run_upload(name, bytes, &sha, None).await
+            }
+            Err(e) => Err(e),
         }
-        self.call(self.post(&format!("/api/ctf-challenges/files/uploads/{id}")))
+    }
+
+    async fn run_upload(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        sha: &str,
+        resume: Option<UploadState>,
+    ) -> Result<String> {
+        let (id, chunk, mut sent) = match resume {
+            Some(st) => {
+                out::info(&format!(
+                    "resuming {name}: {} part(s) already on the server",
+                    st.sent.len()
+                ));
+                (st.upload_id, st.chunk_size.clamp(1, MAX_PART_BYTES), st.sent)
+            }
+            None => {
+                let open = self
+                    .call(
+                        self.post("/api/ctf-challenges/files/uploads")
+                            .json(&serde_json::json!({
+                                "name": name, "sizeBytes": bytes.len(), "sha256": sha,
+                            })),
+                    )
+                    .await
+                    .with_context(|| format!("open upload for {name}"))?;
+                let id = open["uploadId"]
+                    .as_str()
+                    .context("server returned no uploadId")?
+                    .to_string();
+                // One megabyte takes about nineteen seconds on a slow link, so
+                // the server's part size is capped to stay inside the timeout.
+                let chunk = (open["chunkSize"].as_u64().unwrap_or(MAX_PART_BYTES as u64)
+                    as usize)
+                    .min(MAX_PART_BYTES)
+                    .max(1);
+                (id, chunk, Vec::new())
+            }
+        };
+        let ranges = chunk_ranges(bytes.len(), chunk);
+        let stored = |sent: &[usize]| -> u64 {
+            sent.iter()
+                .map(|&i| {
+                    let start = i * chunk;
+                    (start + chunk).min(bytes.len()).saturating_sub(start) as u64
+                })
+                .sum()
+        };
+        let mut state = UploadState {
+            upload_id: id.clone(),
+            name: name.to_string(),
+            size_bytes: bytes.len() as u64,
+            sha256: sha.to_string(),
+            chunk_size: chunk,
+            sent: sent.clone(),
+        };
+        save_upload_state(&state)?;
+        let progress = out::Progress::start(name, bytes.len() as u64);
+        progress.set(stored(&sent));
+        for (i, (a, b)) in ranges.into_iter().enumerate() {
+            if sent.contains(&i) {
+                continue;
+            }
+            let part = self
+                .call(
+                    self.put(&format!("/api/ctf-challenges/files/uploads/{id}"))
+                        .query(&[("index", i.to_string())])
+                        .body(bytes[a..b].to_vec()),
+                )
+                .await;
+            match part {
+                Ok(_) => {
+                    sent.push(i);
+                    state.sent = sent.clone();
+                    save_upload_state(&state)?;
+                    progress.set(stored(&sent));
+                }
+                Err(e) => {
+                    progress.finish(false);
+                    return Err(e).with_context(|| format!("upload chunk {i} of {name}"));
+                }
+            }
+        }
+        let done = self
+            .call(self.post(&format!("/api/ctf-challenges/files/uploads/{id}")))
             .await
-            .with_context(|| format!("finish upload of {name}"))?;
+            .with_context(|| format!("finish upload of {name}"));
+        progress.finish(done.is_ok());
+        done?;
+        drop_upload_state(sha, bytes.len() as u64);
         Ok(id)
     }
+
+    /// List the uploads that a later attempt would resume.
+    pub fn uploads_list() -> Result<()> {
+        let states = read_upload_states()?;
+        if states.is_empty() {
+            println!("no interrupted uploads");
+            return Ok(());
+        }
+        for (_, st) in states {
+            println!(
+                "{}  {} bytes  {} part(s) sent  id {}",
+                st.name,
+                st.size_bytes,
+                st.sent.len(),
+                st.upload_id
+            );
+        }
+        Ok(())
+    }
+
+    /// Discard saved uploads, and their server sessions, by name or all.
+    pub async fn uploads_cancel(&self, name: Option<String>, all: bool) -> Result<()> {
+        let mut cancelled = 0;
+        for (path, st) in read_upload_states()? {
+            if !all && name.as_deref() != Some(st.name.as_str()) {
+                continue;
+            }
+            // The session may already be gone; the local state still goes.
+            let _ = self
+                .call(self.delete(&format!(
+                    "/api/ctf-challenges/files/uploads/{}",
+                    st.upload_id
+                )))
+                .await;
+            fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+            println!("cancelled {}", st.name);
+            cancelled += 1;
+        }
+        if cancelled == 0 {
+            println!("nothing to cancel");
+        }
+        Ok(())
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UploadState {
+    upload_id: String,
+    name: String,
+    size_bytes: u64,
+    sha256: String,
+    chunk_size: usize,
+    sent: Vec<usize>,
+}
+
+fn upload_state_path(sha: &str, size: u64) -> Result<PathBuf> {
+    Ok(config_dir()?
+        .join("uploads")
+        .join(format!("{sha}-{size}.json")))
+}
+
+fn load_upload_state(sha: &str, size: u64) -> Option<UploadState> {
+    let path = upload_state_path(sha, size).ok()?;
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+fn save_upload_state(st: &UploadState) -> Result<()> {
+    let path = upload_state_path(&st.sha256, st.size_bytes)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, serde_json::to_vec(st)?)?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn drop_upload_state(sha: &str, size: u64) {
+    if let Ok(path) = upload_state_path(sha, size) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn read_upload_states() -> Result<Vec<(PathBuf, UploadState)>> {
+    let dir = config_dir()?.join("uploads");
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(st) = serde_json::from_str::<UploadState>(&fs::read_to_string(&path).unwrap_or_default()) {
+            out.push((path, st));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
