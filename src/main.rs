@@ -173,7 +173,8 @@ enum Cmd {
     },
     /// Overwrite a challenge from a manifest
     Update {
-        id: u64,
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
         #[arg(long, default_value = "g24.toml")]
         manifest: PathBuf,
         /// Move it to this event
@@ -190,14 +191,15 @@ enum Cmd {
     },
     /// Patch challenge fields key=value
     Set {
-        id: u64,
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
         #[arg(long = "set", value_parser = parse_kv)]
         values: Vec<(String, String)>,
     },
     /// Make a challenge visible; with no id, create from a manifest and verify artifacts
     Publish {
-        /// Challenge id to make visible
-        id: Option<u64>,
+        /// Challenge id or title to make visible
+        id: Option<String>,
         #[arg(long, default_value = "g24.toml")]
         manifest: PathBuf,
         #[arg(long)]
@@ -209,17 +211,29 @@ enum Cmd {
         dry_run: bool,
     },
     /// Hide a challenge from players
-    Unpublish { id: u64 },
+    Unpublish {
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
+    },
     /// Delete a challenge (needs --confirm)
     Delete {
-        id: u64,
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
         #[arg(long)]
         confirm: bool,
     },
     /// Upload attachments
-    FilesAdd { id: u64, paths: Vec<PathBuf> },
+    FilesAdd {
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
+        paths: Vec<PathBuf>,
+    },
     /// Remove an attachment by file id
-    FilesRemove { id: u64, file_id: u64 },
+    FilesRemove {
+        /// Challenge id or title
+        id: String,
+        file_id: u64,
+    },
     /// Interrupted uploads: list them, or cancel so the next attempt starts fresh
     Uploads {
         #[command(subcommand)]
@@ -232,10 +246,14 @@ enum Cmd {
         manifest: Option<PathBuf>,
     },
     /// List a challenge's flags (static ones are hashed, regex ones show the pattern)
-    Flags { id: u64 },
+    Flags {
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
+    },
     /// Add a flag: --flag VALUE or --regex PATTERN
     FlagAdd {
-        id: u64,
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
         #[arg(long)]
         flag: Option<String>,
         #[arg(long)]
@@ -246,10 +264,15 @@ enum Cmd {
         points: Option<u64>,
     },
     /// Remove a flag by id
-    FlagRemove { id: u64, flag_id: u64 },
+    FlagRemove {
+        /// Challenge id or title
+        id: String,
+        flag_id: u64,
+    },
     /// Add a hint to a challenge
     HintAdd {
-        id: u64,
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
         #[arg(long)]
         content: String,
         /// Points a player pays to unlock it
@@ -278,7 +301,10 @@ enum Cmd {
         page: usize,
     },
     /// Who solved a challenge
-    Solves { id: u64 },
+    Solves {
+        /// Challenge id or title (omit to pick from yours)
+        id: Option<String>,
+    },
     /// Anti-cheat alerts for an event (staff)
     Anticheat {
         event: String,
@@ -401,24 +427,33 @@ async fn dispatch(cmd: Cmd, api: &Api) -> Result<()> {
             dry_run,
         } => o::update(api, id, manifest, event, files, replace_hints, dry_run).await?,
         Cmd::Set { id, values } => o::set(api, id, values).await?,
-        Cmd::Publish { id: Some(id), .. } => o::set_visible(api, id, true).await?,
+        Cmd::Publish { id: Some(id), .. } => o::set_visible(api, Some(id), true).await?,
         Cmd::Publish {
             id: None,
             manifest,
             event,
             live,
             dry_run,
-        } => o::publish_manifest(api, manifest, event, live, dry_run).await?,
+        } => {
+            // No id and no manifest file: pick one of the challenges this
+            // account manages instead of failing on a missing default file.
+            if manifest.exists() {
+                o::publish_manifest(api, manifest, event, live, dry_run).await?
+            } else {
+                let id = o::resolve_challenge(api, None).await?;
+                o::set_visible(api, Some(id.to_string()), true).await?
+            }
+        }
         Cmd::Unpublish { id } => o::set_visible(api, id, false).await?,
         Cmd::Delete { id, confirm } => o::delete(api, id, confirm).await?,
         Cmd::FilesAdd { id, paths } => o::files_add(api, id, paths).await?,
-        Cmd::FilesRemove { id, file_id } => o::files_remove(api, id, file_id).await?,
+        Cmd::FilesRemove { id, file_id } => o::files_remove(api, Some(id), file_id).await?,
         Cmd::Uploads { action } => match action {
             UploadsCmd::List => Api::uploads_list()?,
             UploadsCmd::Cancel { name, all } => api.uploads_cancel(name, all).await?,
         },
         Cmd::Verify { id, manifest } => {
-            let rid = play::resolve_name(api, Some(id), "challenge").await?;
+            let rid = o::resolve_challenge(api, Some(id)).await?;
             o::verify(api, rid, manifest).await?
         }
         Cmd::Flags { id } => o::flags(api, id).await?,
@@ -429,7 +464,7 @@ async fn dispatch(cmd: Cmd, api: &Api) -> Result<()> {
             ignore_case,
             points,
         } => o::flag_add(api, id, flag, regex, ignore_case, points).await?,
-        Cmd::FlagRemove { id, flag_id } => o::flag_remove(api, id, flag_id).await?,
+        Cmd::FlagRemove { id, flag_id } => o::flag_remove(api, Some(id), flag_id).await?,
         Cmd::HintAdd {
             id,
             content,

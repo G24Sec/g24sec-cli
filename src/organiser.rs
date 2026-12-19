@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -38,6 +39,62 @@ fn show_request(method: &str, path: &str, body: &Body, files: &[(String, usize)]
     );
     for (n, len) in files {
         println!("  + file {n} ({len} bytes)");
+    }
+}
+
+// ───────────────────────── challenge lookup ─────────────────────────
+
+/// A challenge id, a title (substring, exact wins), or a picker when omitted.
+///
+/// The player resolver only sees the practice arena; this one lists every
+/// challenge the account can manage, event ones included, so an organiser
+/// never has to remember a numeric id.
+pub async fn resolve_challenge(api: &Api, raw: Option<String>) -> Result<u64> {
+    let raw = raw.unwrap_or_default();
+    let raw = raw.trim();
+    if let Ok(n) = raw.parse::<u64>() {
+        return Ok(n);
+    }
+    api.need_login()?;
+    let v = api
+        .call(api.get("/api/ctf-challenges/my-challenges"))
+        .await?;
+    let items = v["challenges"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        bail!("you have no challenges to manage");
+    }
+    let label = |c: &Value| format!("{:>5}  {}", c["id"], s(c, "title"));
+    let pick = |list: &[&Value], prompt: &str| -> Result<u64> {
+        if !std::io::stdin().is_terminal() {
+            bail!("pass a challenge id or title");
+        }
+        let labels: Vec<String> = list.iter().map(|c| label(c)).collect();
+        let sel = dialoguer::Select::new()
+            .with_prompt(prompt)
+            .items(&labels)
+            .default(0)
+            .interact()?;
+        Ok(list[sel]["id"].as_u64().unwrap_or(0))
+    };
+    if raw.is_empty() {
+        let all: Vec<&Value> = items.iter().collect();
+        return pick(&all, "challenge");
+    }
+    let needle = raw.to_lowercase();
+    let hits: Vec<&Value> = items
+        .iter()
+        .filter(|c| s(c, "title").to_lowercase().contains(&needle))
+        .collect();
+    if let Some(exact) = hits
+        .iter()
+        .find(|c| s(c, "title").to_lowercase() == needle)
+    {
+        return Ok(exact["id"].as_u64().unwrap_or(0));
+    }
+    match hits.len() {
+        0 => bail!("no challenge matching '{raw}' among yours"),
+        1 => Ok(hits[0]["id"].as_u64().unwrap_or(0)),
+        _ => pick(&hits, "multiple matches"),
     }
 }
 
@@ -373,13 +430,14 @@ pub async fn new(api: &Api, manifest: PathBuf, event: Option<String>, dry: bool)
 /// `with_files`; costed hints only with `replace_hints`.
 pub async fn update(
     api: &Api,
-    id: u64,
+    id: Option<String>,
     manifest: PathBuf,
     event: Option<String>,
     with_files: bool,
     replace_hints: bool,
     dry: bool,
 ) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     let (m, dir, issues) = load_manifest(&manifest)?;
     print_issues(&manifest.display().to_string(), &issues);
     require_valid(issues)?;
@@ -429,7 +487,8 @@ pub async fn update(
     Ok(())
 }
 
-pub async fn set(api: &Api, id: u64, values: Vec<(String, String)>) -> Result<()> {
+pub async fn set(api: &Api, id: Option<String>, values: Vec<(String, String)>) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     let mut obj = Body::new();
     for (k, v) in values {
@@ -446,7 +505,8 @@ pub async fn set(api: &Api, id: u64, values: Vec<(String, String)>) -> Result<()
     Ok(())
 }
 
-pub async fn set_visible(api: &Api, id: u64, visible: bool) -> Result<()> {
+pub async fn set_visible(api: &Api, id: Option<String>, visible: bool) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     let v = api
         .call(
@@ -465,10 +525,11 @@ pub async fn set_visible(api: &Api, id: u64, visible: bool) -> Result<()> {
     Ok(())
 }
 
-pub async fn delete(api: &Api, id: u64, confirm: bool) -> Result<()> {
+pub async fn delete(api: &Api, id: Option<String>, confirm: bool) -> Result<()> {
     if !confirm {
         bail!("refusing without --confirm");
     }
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     api.call(api.delete(&format!("/api/ctf-challenges/{id}")))
         .await?;
@@ -476,7 +537,8 @@ pub async fn delete(api: &Api, id: u64, confirm: bool) -> Result<()> {
     Ok(())
 }
 
-pub async fn files_add(api: &Api, id: u64, paths: Vec<PathBuf>) -> Result<()> {
+pub async fn files_add(api: &Api, id: Option<String>, paths: Vec<PathBuf>) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     if paths.is_empty() {
         bail!("no files given");
@@ -517,7 +579,8 @@ pub async fn files_add(api: &Api, id: u64, paths: Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-pub async fn files_remove(api: &Api, id: u64, file_id: u64) -> Result<()> {
+pub async fn files_remove(api: &Api, id: Option<String>, file_id: u64) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     api.call(api.delete(&format!("/api/ctf-challenges/files/{file_id}")))
         .await?;
@@ -598,7 +661,7 @@ pub async fn publish_manifest(
     }
     println!("all artifacts verified");
     if live {
-        set_visible(api, id, true).await?;
+        set_visible(api, Some(id.to_string()), true).await?;
     } else {
         println!("hidden from players until you run: g24 publish {id}");
     }
@@ -607,7 +670,8 @@ pub async fn publish_manifest(
 
 // ───────────────────────── flags and hints ─────────────────────────
 
-pub async fn flags(api: &Api, id: u64) -> Result<()> {
+pub async fn flags(api: &Api, id: Option<String>) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     let v = api
         .call(api.get(&format!("/api/ctf-challenges/{id}/flags")))
@@ -640,12 +704,13 @@ pub async fn flags(api: &Api, id: u64) -> Result<()> {
 
 pub async fn flag_add(
     api: &Api,
-    id: u64,
+    id: Option<String>,
     flag: Option<String>,
     regex: Option<String>,
     ignore_case: bool,
     points: Option<u64>,
 ) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     let mut b = Body::new();
     match (&flag, &regex) {
@@ -681,7 +746,8 @@ pub async fn flag_add(
     Ok(())
 }
 
-pub async fn flag_remove(api: &Api, id: u64, flag_id: u64) -> Result<()> {
+pub async fn flag_remove(api: &Api, id: Option<String>, flag_id: u64) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     api.call(api.delete(&format!("/api/ctf-challenges/{id}/flags/{flag_id}")))
         .await?;
@@ -691,11 +757,12 @@ pub async fn flag_remove(api: &Api, id: u64, flag_id: u64) -> Result<()> {
 
 pub async fn hint_add(
     api: &Api,
-    id: u64,
+    id: Option<String>,
     content: String,
     cost: u64,
     title: Option<String>,
 ) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     let mut b = json!({ "content": content, "cost": cost });
     if let Some(t) = title {
@@ -878,13 +945,13 @@ pub async fn push(api: &Api, manifest: PathBuf, live: bool, dry: bool) -> Result
         let id = match found.and_then(|c| c["id"].as_u64()) {
             Some(id) => {
                 println!("== {} exists as #{id}: updating", m.title);
-                update(api, id, p.clone(), None, false, false, false).await?;
+                update(api, Some(id.to_string()), p.clone(), None, false, false, false).await?;
                 id
             }
             None => create_one(api, p, Some(&slug), false).await?,
         };
         if live {
-            set_visible(api, id, true).await?;
+            set_visible(api, Some(id.to_string()), true).await?;
         }
     }
     println!("pushed event `{slug}` and {} challenge(s)", loaded.len());
@@ -963,7 +1030,8 @@ pub async fn submissions(api: &Api, event: &str, f: SubmissionFilter) -> Result<
     Ok(())
 }
 
-pub async fn solves(api: &Api, id: u64) -> Result<()> {
+pub async fn solves(api: &Api, id: Option<String>) -> Result<()> {
+    let id = resolve_challenge(api, id).await?;
     api.need_login()?;
     let v = api
         .call(api.get(&format!("/api/ctf-challenges/{id}/solves")))
@@ -1128,8 +1196,8 @@ mod tests {
         })
         .await;
         let api = Api::new(&base, Some("t".into()));
-        set_visible(&api, 5, true).await.unwrap();
-        set_visible(&api, 5, false).await.unwrap();
+        set_visible(&api, Some("5".into()), true).await.unwrap();
+        set_visible(&api, Some("5".into()), false).await.unwrap();
         let l = log.lock().unwrap();
         assert_eq!(l[0].0, "PATCH /api/ctf-challenges/5/visibility");
         assert_eq!(String::from_utf8_lossy(&l[0].1), "{\"isVisible\":true}");

@@ -218,6 +218,12 @@ g24 flag-remove 38 12
 g24 hint-add 38 --content "Look at the headers" --cost 20 --title "Headers"
 ```
 
+Any command that takes a challenge accepts an id or a title, and omitting it
+opens a picker over the challenges you manage (event ones included), so you
+never need a numeric id from the database. `g24 mine` lists them with their
+ids, and the picker shows the same titles. File and flag ids stay numeric:
+they are printed by `g24 show`, `g24 verify` and `g24 flags`.
+
 `push` matches challenges to existing ones by title inside the event, so it
 is safe to run again: existing challenges are updated (attachments and costed
 hints are left alone; use `update --files` / `--replace-hints` on purpose),
